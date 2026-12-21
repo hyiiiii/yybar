@@ -112,24 +112,30 @@ async fn run(binary: &PathBuf, work: &PathBuf, home: Option<&std::path::Path>) -
     parse(&data, now_secs())
 }
 
-/// 在新的控制台窗口里给其他 Google 账号登录：在账号目录里运行交互式 agy（按提示在浏览器登录，
-/// 把授权码粘贴回控制台，登录成功后输入 /exit），回到 yybar 点「完成添加」。只在 Windows 上可用。
+/// 在新的控制台窗口里给其他 Google 账号登录：在账号目录里写一个临时 `.cmd` 并直接起一个新控制台运行交互式 agy
+/// （按提示在浏览器登录，把授权码粘贴回控制台，登录成功后输入 /exit），回到 yybar 点「完成添加」。只在 Windows 上可用。
 pub fn open_login_console(home: &std::path::Path) -> std::io::Result<()> {
     let Some(binary) = binary() else {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "agy"));
     };
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         let banner = crate::tr(
             "yybar: sign in to Antigravity (agy) with the Google account to add. Paste the code back here; after signing in, type /exit and click Finish adding in yybar.",
             "yybar：为新的 Google 账号登录 Antigravity（agy）。按提示在浏览器登录，把授权码粘贴回这里；登录成功后输入 /exit，再回到 yybar 点「完成添加」。",
         );
+        std::fs::create_dir_all(home)?;
+        let script = home.join("yybar-agy-login.cmd");
+        std::fs::write(&script, login_script(&banner, &binary))?;
         let mut cmd = std::process::Command::new("cmd.exe");
         cmd.env("GEMINI_CLI_HOME", home)
             .env("SSH_TTY", "yybar")
+            .env("PATH", paths::child_path(&binary))
             .current_dir(home)
-            .args(["/C", "start", "agy", "cmd.exe", "/K"])
-            .arg(format!("echo {banner} && \"{}\"", binary.display()));
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .raw_arg(format!("/D /S /K \"\"{}\"\"", script.display()));
         cmd.spawn().map(|_| ())
     }
     #[cfg(not(windows))]
@@ -137,6 +143,16 @@ pub fn open_login_console(home: &std::path::Path) -> std::io::Result<()> {
         let _ = (home, binary);
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Windows only"))
     }
+}
+
+/// 生成独立控制台登录脚本：切到 UTF-8 避免中文提示与非 ASCII 路径乱码，用 `call` 同时兼容 `.exe` 与 npm 的 `.cmd`。
+#[cfg(any(windows, test))]
+fn login_script(banner: &str, binary: &std::path::Path) -> String {
+    let banner = banner.replace('%', "%%");
+    let bin = binary.to_string_lossy().replace('%', "%%");
+    format!(
+        "@echo off\r\nchcp 65001 >nul\r\ntitle yybar - Antigravity (agy)\r\necho {banner}\r\necho.\r\ncall \"{bin}\"\r\n"
+    )
 }
 
 /// agy 日志里记录的登录邮箱（`applyAuthResult: email=…`），只用来给账号起名字。
@@ -277,5 +293,13 @@ mod tests {
         assert_eq!(merged.weekly.unwrap().used_percent, 50.0);
         assert_eq!(merged.pools.unwrap().len(), 2);
         assert_eq!(parse(br#"{"status":"FAILED","error":"429 RESOURCE_EXHAUSTED"}"#, 0), Err(QuotaError::Http(429, "agy usage rate limited".into())));
+    }
+
+    #[test]
+    fn builds_login_script() {
+        let s = login_script("登录 100% 完成", std::path::Path::new(r"C:\Users\A B\AppData\Roaming\npm\agy.cmd"));
+        assert!(s.starts_with("@echo off\r\nchcp 65001 >nul\r\n"));
+        assert!(s.contains("echo 登录 100%% 完成\r\n"));
+        assert!(s.contains("call \"C:\\Users\\A B\\AppData\\Roaming\\npm\\agy.cmd\"\r\n"));
     }
 }
