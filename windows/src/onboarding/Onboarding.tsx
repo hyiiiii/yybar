@@ -141,7 +141,13 @@ function Configure({ state, onBack, onContinue }: { state: StateSnapshot; onBack
     <div className="page">
       <h2>{tr("Choose your view", "选择你想看到的方式")}</h2>
       <div className="rows">
-        <ConfigureRow title={tr("Show in the taskbar", "任务栏")} subtitle={tr("One tray icon per service with its remaining percentage.", "每个服务一个托盘图标，显示剩余百分比")}>
+        <ConfigureRow
+          title={tr("Show in the taskbar", "任务栏")}
+          subtitle={tr(
+            "Combined into one yybar tray icon (switchable to per-account icons in Settings).",
+            "合并为一个 yybar 托盘图标，悬停看摘要、点击展开详情（可在设置里改回分图标）",
+          )}
+        >
           <div className="toggles">
             {/* 只列本机登录着的服务；默认都不勾 */}
             {(

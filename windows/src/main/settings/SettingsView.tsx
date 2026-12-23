@@ -118,7 +118,24 @@ export function SettingsView({ state, usage, active, request, onActive }: {
 
         <Section tab="display" maxWidth={640}>
           <SectionHeading title={tabTitle("display")} />
-          <PrefsGroup title={tr("Taskbar", "任务栏")} desc={tr("Choose which services to show in the Taskbar column on the Services page.", "在「服务」页的「任务栏」列中选择要显示的服务")}>
+          <PrefsGroup title={tr("Taskbar", "任务栏")} desc={tr("Choose which accounts to include in the Taskbar column on the Services page.", "在「服务」页的「任务栏」列中选择要显示的账号")}>
+            <PrefsRow
+              label={tr("Tray icon", "图标样式")}
+              desc={tr(
+                "One yybar icon for all accounts (hover for summary, click for details), or one numbered icon per account.",
+                "合并为一个 yybar 图标（悬停看摘要、点击看全部额度，低额度时右下角显示状态点），或每个账号单独一个带数字的图标",
+              )}
+            >
+              <Segmented
+                options={[
+                  { value: "single", label: tr("Single icon", "合并为一个") },
+                  { value: "separate", label: tr("Per account", "每个账号一个") },
+                ]}
+                value={s.trayIconMode}
+                onChange={(v) => set({ trayIconMode: v })}
+              />
+            </PrefsRow>
+            <div className="divider" />
             <PrefsRow label={tr("Quota period", "额度周期")} desc={tr("Grok always shows its billing period.", "Grok 始终显示计费周期")}>
               <Segmented
                 options={[
@@ -130,20 +147,24 @@ export function SettingsView({ state, usage, active, request, onActive }: {
                 onChange={(v) => set({ menuBarWindow: v })}
               />
             </PrefsRow>
-            <div className="divider" />
-            <PrefsRow
-              label={tr("Breathe while in use", "使用中图标呼吸")}
-              desc={tr("A service's tray icon pulses between its number and logo while it's being used.", "服务正在使用时，托盘图标在数字和 logo 之间呼吸闪烁")}
-            >
-              <Toggle checked={s.menuBarBreatheWhenActive} onChange={(v) => set({ menuBarBreatheWhenActive: v })} />
-            </PrefsRow>
-            <div className="divider" />
-            <PrefsRow
-              label={tr("Hold logo while waiting for approval", "等待审批保持 logo")}
-              desc={tr("While a CLI is waiting for a tool call to be approved, its icon keeps showing the logo instead of pulsing.", "CLI 等待批准工具调用时，图标保持显示 logo，不再闪烁")}
-            >
-              <Toggle checked={s.menuBarHoldColorWhileWaiting} onChange={(v) => set({ menuBarHoldColorWhileWaiting: v })} />
-            </PrefsRow>
+            {s.trayIconMode === "separate" && (
+              <>
+                <div className="divider" />
+                <PrefsRow
+                  label={tr("Breathe while in use", "使用中图标呼吸")}
+                  desc={tr("A service's tray icon pulses between its number and logo while it's being used.", "服务正在使用时，托盘图标在数字和 logo 之间呼吸闪烁")}
+                >
+                  <Toggle checked={s.menuBarBreatheWhenActive} onChange={(v) => set({ menuBarBreatheWhenActive: v })} />
+                </PrefsRow>
+                <div className="divider" />
+                <PrefsRow
+                  label={tr("Hold logo while waiting for approval", "等待审批保持 logo")}
+                  desc={tr("While a CLI is waiting for a tool call to be approved, its icon keeps showing the logo instead of pulsing.", "CLI 等待批准工具调用时，图标保持显示 logo，不再闪烁")}
+                >
+                  <Toggle checked={s.menuBarHoldColorWhileWaiting} onChange={(v) => set({ menuBarHoldColorWhileWaiting: v })} />
+                </PrefsRow>
+              </>
+            )}
           </PrefsGroup>
           <PrefsGroup title={tr("Statistics", "统计")}>
             <PrefsRow label={tr("Reset time", "重置时间显示为")} desc={tr("Used in Current limits, the popup and the floating window.", "用于「当前额度」、弹出窗口和悬浮窗")}>

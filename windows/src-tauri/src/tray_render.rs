@@ -285,6 +285,37 @@ pub fn render(app: UsageApp, remaining: Option<f64>, logo_phase: f32) -> Vec<u8>
     px
 }
 
+/// 合并托盘图标：在 yybar 主图标右下角叠加一个低额度状态点（`<20%` 橙、`=0%` 红）；正常时原样返回。
+pub fn overlay_status_dot(rgba: &[u8], width: u32, height: u32, color: Option<[u8; 3]>) -> Vec<u8> {
+    let mut px = rgba.to_vec();
+    let Some(rgb) = color else { return px };
+    let (w, h) = (width as usize, height as usize);
+    if px.len() != w * h * 4 || w == 0 || h == 0 {
+        return px;
+    }
+    let scale = (width.min(height) as f32) / 32.0;
+    let cx = width as f32 - 5.5 * scale;
+    let cy = height as f32 - 5.5 * scale;
+    let outer_r = 4.8 * scale;
+    let inner_r = 3.6 * scale;
+    for y in 0..h {
+        for x in 0..w {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let ring = (outer_r + 0.5 - d).clamp(0.0, 1.0);
+            if ring <= 0.0 {
+                continue;
+            }
+            let i = (y * w + x) * 4;
+            blend(&mut px[i..i + 4], [0xFF, 0xFF, 0xFF], ring * 0.92);
+            let dot = (inner_r + 0.5 - d).clamp(0.0, 1.0);
+            if dot > 0.0 {
+                blend(&mut px[i..i + 4], rgb, dot);
+            }
+        }
+    }
+    px
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +329,15 @@ mod tests {
             let _ = render(app, None, 0.0);
             let _ = render(app, Some(100.0), 0.5);
         }
+    }
+
+    #[test]
+    fn overlays_status_dot() {
+        let base = vec![0u8; N * N * 4];
+        assert_eq!(overlay_status_dot(&base, SIZE, SIZE, None), base);
+        let dotted = overlay_status_dot(&base, SIZE, SIZE, Some([0xFF, 0x4D, 0x6D]));
+        let center = ((N - 6) * N + (N - 6)) * 4;
+        assert_eq!(&dotted[center..center + 3], &[0xFF, 0x4D, 0x6D]);
+        assert!(dotted[center + 3] > 240);
     }
 }

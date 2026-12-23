@@ -17,6 +17,17 @@ pub enum MenuBarWindow {
     Both,
 }
 
+/// Windows 任务栏托盘图标样式：
+/// - `Single`（默认）：所有账号合并为一个 yybar 图标（不显示额度数字，悬停显示合并摘要，左键弹出全部账号额度）；
+/// - `Separate`：每个勾选了「任务栏」的账号各占一个带剩余百分比的图标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayIconMode {
+    #[default]
+    Single,
+    Separate,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ResetTimeDisplay {
@@ -84,6 +95,7 @@ pub struct Settings {
     /// 用户在设置里「删除」的本机账号：服务 → 账号身份。CLI 换成别的账号后身份不同，自动重新出现。
     pub removed_local_accounts: BTreeMap<String, String>,
     // 托盘（Mac 菜单栏）
+    pub tray_icon_mode: TrayIconMode,
     pub menu_bar_show_codex: bool,
     pub menu_bar_show_claude: bool,
     pub menu_bar_show_grok: bool,
@@ -137,6 +149,7 @@ impl Default for Settings {
             show_grok: true,
             show_agy: false,
             removed_local_accounts: BTreeMap::new(),
+            tray_icon_mode: TrayIconMode::Single,
             // 任务栏 / 悬浮窗默认都不显示，由用户在引导或「服务」页勾选
             menu_bar_show_codex: false,
             menu_bar_show_claude: false,

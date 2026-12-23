@@ -1,11 +1,11 @@
 //! 任务栏托盘（对应 Mac 菜单栏 `StatusItemController`）。
 //!
-//! - 每个勾选了「托盘」（Mac 的「菜单栏」列）的服务一个图标，顺序 Codex → Claude → Grok → Antigravity；
+//! - 默认合并模式（`TrayIconMode::Single`）：所有勾选了「任务栏」的账号合并为一个 yybar 图标（不显示额度数字；
+//!   任一账号额度 `<20%` 或 `=0%` 时右下角叠加橙/红状态点），悬停显示合并后的账号摘要与今日花费，左键弹出全部账号额度。
+//! - 分图标模式（`TrayIconMode::Separate`）：每个勾选了「任务栏」的账号各一个带剩余百分比的图标，顺序 Codex → Claude → Grok → Antigravity；
 //!   勾了「任务栏」的其他账号排在同服务本机账号后面（只显示额度，不呼吸，和 Mac 一样）。
 //!   一个都没勾时保留一个 yybar 图标，避免托盘完全消失。
 //! - 左键：弹出额度浮窗（再点一次或点别处收起）。右键：立即刷新 / 打开统计 / 设置… / 退出 yybar。
-//! - 悬停提示：服务名、5H / WK 剩余、今日花费。
-//! - 使用中（会话日志 30 秒内有写入）数字和 logo 交替呼吸；等待审批时保持显示 logo；额度用完的服务不呼吸。
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
@@ -16,7 +16,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Rect};
 
-use yybar_core::storage::settings::MenuBarWindow;
+use yybar_core::storage::settings::{MenuBarWindow, TrayIconMode};
 use yybar_core::usage::activity::ActivitySnapshot;
 use yybar_core::{now_secs, tr, UsageApp};
 
@@ -107,6 +107,41 @@ fn placeholder_image() -> Image<'static> {
     Image::from_bytes(include_bytes!("../icons/32x32.png")).expect("tray placeholder icon")
 }
 
+/// 合并模式图标：yybar 原图标；`alert_level` 为 1（`<20%`）叠橙点、2（`=0%`）叠红点、0 为纯原图标。
+fn single_icon_image(alert_level: u8) -> Image<'static> {
+    let base = placeholder_image();
+    let dot = match alert_level {
+        2 => Some([0xFF, 0x4D, 0x6D]),
+        1 => Some([0xFF, 0x7A, 0x2F]),
+        _ => None,
+    };
+    if dot.is_none() {
+        return base;
+    }
+    let rgba = tray_render::overlay_status_dot(base.rgba(), base.width(), base.height(), dot);
+    Image::new_owned(rgba, base.width(), base.height())
+}
+
+/// 合并模式下的告警等级：任一账号用完（`=0%`）返回 2（红），任一账号 `<20%` 返回 1（橙），其余返回 0。
+fn single_alert_level(entries: &[Entry], choice: MenuBarWindow, now: i64) -> u8 {
+    let mut level = 0u8;
+    for entry in entries {
+        let Some(s) = entry.snapshot.as_ref() else { continue };
+        if s.is_exhausted(now) {
+            return 2;
+        }
+        if let Some(rem) = headline(s, choice) {
+            if rem <= 0.0 {
+                return 2;
+            }
+            if rem < 20.0 {
+                level = level.max(1);
+            }
+        }
+    }
+    level
+}
+
 /// 托盘上显示的那个数：Grok 取周期额度；其他按设置 5H / WK / 都显示（取剩余更少的那个）。
 fn headline(snapshot: &yybar_core::quota::QuotaSnapshot, choice: MenuBarWindow) -> Option<f64> {
     if snapshot.app.has_single_period() {
@@ -165,6 +200,117 @@ fn tooltip(app: UsageApp, name: Option<&str>, snapshot: Option<&yybar_core::quot
     lines.join("\n").chars().take(127).collect()
 }
 
+/// 合并模式下单条账号的详细文本（账号少时优先用）。
+fn merged_line_full(entry: &Entry, choice: MenuBarWindow) -> String {
+    let label = match &entry.name {
+        Some(n) => format!("{} · {n}", entry.app.display_name()),
+        None => entry.app.display_name().to_string(),
+    };
+    let Some(s) = entry.snapshot.as_ref() else {
+        return format!("{label}: {}", tr("Waiting", "等待数据"));
+    };
+    if entry.app.has_single_period() {
+        if let Some(w) = s.primary.as_ref() {
+            return format!("{label}: WK {:.0}%", w.remaining_percent());
+        }
+    } else if let Some(pools) = &s.pools {
+        let parts: Vec<String> = pools
+            .iter()
+            .filter_map(|p| {
+                let five = p.five_hour.as_ref().map(|w| w.remaining_percent());
+                let week = p.weekly.as_ref().map(|w| w.remaining_percent());
+                let pct = match choice {
+                    MenuBarWindow::FiveHour => five.or(week),
+                    MenuBarWindow::Weekly => week.or(five),
+                    MenuBarWindow::Both => match (five, week) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    },
+                }?;
+                Some(format!("{} {:.0}%", p.label, pct))
+            })
+            .collect();
+        if !parts.is_empty() {
+            return format!("{label}: {}", parts.join(" · "));
+        }
+    } else {
+        let mut parts = Vec::new();
+        if let Some(w) = s.five_hour.as_ref() {
+            parts.push(format!("5H {:.0}%", w.remaining_percent()));
+        }
+        if let Some(w) = s.weekly.as_ref() {
+            parts.push(format!("WK {:.0}%", w.remaining_percent()));
+        }
+        if !parts.is_empty() {
+            return format!("{label}: {}", parts.join(" · "));
+        }
+    }
+    format!("{label}: —")
+}
+
+/// 合并模式下单条账号的紧凑文本（超出 127 字符时自动降级）。
+fn merged_line_compact(entry: &Entry, choice: MenuBarWindow) -> String {
+    let label = match &entry.name {
+        Some(n) => format!("{}·{n}", entry.app.display_name()),
+        None => entry.app.display_name().to_string(),
+    };
+    match entry.snapshot.as_ref().and_then(|s| headline(s, choice)) {
+        Some(pct) => format!("{label} {pct:.0}%"),
+        None => format!("{label} —"),
+    }
+}
+
+/// 合并托盘图标的悬停提示（不超过 Windows 127 字符限制，尽量按完整行展示）。
+fn merged_tooltip(entries: &[Entry], choice: MenuBarWindow, today_total: Option<f64>) -> String {
+    const LIMIT: usize = 127;
+    if entries.is_empty() {
+        return "yybar".to_string();
+    }
+    let footer = today_total.map(|c| format!("{} ${c:.2}", tr("Today", "今日")));
+
+    let mut full: Vec<String> = entries.iter().map(|e| merged_line_full(e, choice)).collect();
+    if let Some(f) = &footer {
+        full.push(f.clone());
+    }
+    let joined = full.join("\n");
+    if joined.chars().count() <= LIMIT {
+        return joined;
+    }
+
+    let compact: Vec<String> = entries.iter().map(|e| merged_line_compact(e, choice)).collect();
+    let mut compact_all = compact.clone();
+    if let Some(f) = &footer {
+        compact_all.push(f.clone());
+    }
+    let joined = compact_all.join("\n");
+    if joined.chars().count() <= LIMIT {
+        return joined;
+    }
+
+    let mut tail: Vec<String> = vec![tr(
+        &format!("… {} accounts total", entries.len()),
+        &format!("… 共 {} 个账号", entries.len()),
+    )];
+    if let Some(f) = footer {
+        tail.push(f);
+    }
+    let tail_str = tail.join("\n");
+    let tail_len = tail_str.chars().count();
+    let mut out: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for line in compact {
+        let add = line.chars().count() + 1;
+        if used + add + tail_len <= LIMIT {
+            used += add;
+            out.push(line);
+        } else {
+            break;
+        }
+    }
+    out.push(tail_str);
+    out.join("\n").chars().take(LIMIT).collect()
+}
+
 /// 状态变了（额度、设置、使用中）时调用：增删图标、重画数字。可以在任何线程调用，实际重画放到主线程做。
 ///
 /// 托盘图标的 set_icon / set_tooltip 在后台线程调用时会把活交给主线程并原地等它做完；以前后台线程
@@ -210,7 +356,12 @@ fn redraw(handle: &AppHandle) {
         let _ = handle.remove_tray_by_id(&id);
     }
 
-    let wanted: Vec<String> = if entries.is_empty() { vec![PLACEHOLDER.into()] } else { entries.iter().map(|e| e.id.clone()).collect() };
+    let single = settings.tray_icon_mode == TrayIconMode::Single;
+    let wanted: Vec<String> = if single || entries.is_empty() {
+        vec![PLACEHOLDER.into()]
+    } else {
+        entries.iter().map(|e| e.id.clone()).collect()
+    };
     // 删掉不要的
     let stale: Vec<String> = {
         let mut drawn = tray.drawn.lock().unwrap();
@@ -225,22 +376,40 @@ fn redraw(handle: &AppHandle) {
     for id in stale {
         let _ = handle.remove_tray_by_id(&id);
     }
-    if entries.is_empty() {
-        let missing = tray.drawn.lock().unwrap().insert(PLACEHOLDER.into(), (None, 0)).is_none();
-        if missing {
-            create_icon(handle, PLACEHOLDER, placeholder_image());
-            if let Some(t) = handle.tray_by_id(PLACEHOLDER) {
-                let _ = t.set_tooltip(Some("yybar"));
+
+    let now = now_secs();
+    let today = today_costs(&state);
+    if single || entries.is_empty() {
+        let alert = if entries.is_empty() { 0 } else { single_alert_level(&entries, settings.menu_bar_window, now) };
+        let key = (None, alert);
+        let previous = tray.drawn.lock().unwrap().insert(PLACEHOLDER.into(), key);
+        if previous != Some(key) {
+            let image = single_icon_image(alert);
+            if previous.is_some() {
+                if let Some(t) = handle.tray_by_id(PLACEHOLDER) {
+                    let _ = t.set_icon(Some(image));
+                }
+            } else {
+                create_icon(handle, PLACEHOLDER, image);
             }
+        }
+        let total_cost = (!today.is_empty()).then(|| today.values().copied().sum());
+        let tip = merged_tooltip(&entries, settings.menu_bar_window, total_cost);
+        let tip_changed = tray.tooltips.lock().unwrap().insert(PLACEHOLDER.into(), tip.clone()).as_ref() != Some(&tip);
+        if tip_changed {
+            if let Some(t) = handle.tray_by_id(PLACEHOLDER) {
+                let _ = t.set_tooltip(Some(&tip));
+            }
+        }
+        if state.activity.needs_ticking() {
+            ensure_ticker(handle);
         }
         return;
     }
 
     let activity = state.activity.snapshot();
-    let now = now_secs();
     let elapsed = tray.started.lock().unwrap().get_or_insert_with(Instant::now).elapsed().as_secs_f32();
     let breath = (1.0 - (std::f32::consts::TAU * elapsed / BREATH_PERIOD).cos()) / 2.0;
-    let today = today_costs(&state);
     let mut breathing = false;
     for Entry { id, app, snapshot, name } in &entries {
         let id = id.clone();
@@ -326,7 +495,10 @@ fn ensure_ticker(handle: &AppHandle) {
                     (g.settings.clone(), shown)
                 };
                 let snap = state.activity.snapshot();
-                (settings.menu_bar_breathe_when_active && snap.active.iter().any(|a| shown.contains(a)), state.activity.needs_ticking())
+                let breathing = settings.tray_icon_mode == TrayIconMode::Separate
+                    && settings.menu_bar_breathe_when_active
+                    && snap.active.iter().any(|a| shown.contains(a));
+                (breathing, state.activity.needs_ticking())
             };
             if !breathing && !needs {
                 let h2 = h.clone();
@@ -345,4 +517,54 @@ fn ensure_ticker(handle: &AppHandle) {
             tokio::time::sleep(std::time::Duration::from_millis(if breathing { 100 } else { 1000 })).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yybar_core::quota::{QuotaSnapshot, QuotaWindow};
+
+    fn snap(app: UsageApp, five_rem: f64, week_rem: f64) -> QuotaSnapshot {
+        let mut s = QuotaSnapshot::empty(app, 0);
+        s.five_hour = Some(QuotaWindow { used_percent: 100.0 - five_rem, resets_at: None, window_seconds: Some(18000) });
+        s.weekly = Some(QuotaWindow { used_percent: 100.0 - week_rem, resets_at: None, window_seconds: Some(604800) });
+        s
+    }
+
+    #[test]
+    fn merged_tooltip_fits_limit_and_degrades_gracefully() {
+        yybar_core::l10n::set_chinese(true);
+        let two = vec![
+            Entry { id: "a".into(), app: UsageApp::Codex, snapshot: Some(snap(UsageApp::Codex, 71.0, 87.0)), name: None },
+            Entry { id: "b".into(), app: UsageApp::Claude, snapshot: Some(snap(UsageApp::Claude, 64.0, 90.0)), name: Some("work".into()) },
+        ];
+        let t2 = merged_tooltip(&two, MenuBarWindow::FiveHour, Some(2.47));
+        assert!(t2.chars().count() <= 127);
+        assert!(t2.contains("Codex: 5H 71% · WK 87%"));
+        assert!(t2.contains("Claude Code · work: 5H 64% · WK 90%"));
+        assert!(t2.ends_with("今日 $2.47"));
+
+        let many: Vec<Entry> = (0..10)
+            .map(|i| Entry {
+                id: format!("id-{i}"),
+                app: UsageApp::Codex,
+                snapshot: Some(snap(UsageApp::Codex, 50.0, 80.0)),
+                name: Some(format!("account-{i}")),
+            })
+            .collect();
+        let tm = merged_tooltip(&many, MenuBarWindow::FiveHour, Some(12.34));
+        assert!(tm.chars().count() <= 127);
+        assert!(tm.contains("共 10 个账号"));
+        assert!(tm.ends_with("今日 $12.34"));
+    }
+
+    #[test]
+    fn single_alert_levels() {
+        let ok = vec![Entry { id: "a".into(), app: UsageApp::Codex, snapshot: Some(snap(UsageApp::Codex, 50.0, 80.0)), name: None }];
+        assert_eq!(single_alert_level(&ok, MenuBarWindow::FiveHour, 0), 0);
+        let low = vec![Entry { id: "a".into(), app: UsageApp::Codex, snapshot: Some(snap(UsageApp::Codex, 15.0, 80.0)), name: None }];
+        assert_eq!(single_alert_level(&low, MenuBarWindow::FiveHour, 0), 1);
+        let zero = vec![Entry { id: "a".into(), app: UsageApp::Codex, snapshot: Some(snap(UsageApp::Codex, 0.0, 80.0)), name: None }];
+        assert_eq!(single_alert_level(&zero, MenuBarWindow::FiveHour, 0), 2);
+    }
 }

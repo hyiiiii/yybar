@@ -78,6 +78,7 @@ export function demoState(): StateSnapshot {
       showGrok: true,
       showAgy: true,
       removedLocalAccounts: {},
+      trayIconMode: "single",
       menuBarShowCodex: true,
       menuBarShowClaude: true,
       menuBarShowGrok: true,

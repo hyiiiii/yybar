@@ -69,6 +69,7 @@ export interface ServiceView {
 }
 
 export type MenuBarWindow = "fiveHour" | "weekly" | "both";
+export type TrayIconMode = "single" | "separate";
 export type ResetTimeDisplay = "relative" | "absolute";
 export type TextSize = "small" | "standard" | "large" | "extraLarge";
 export type DockEdge = "left" | "right";
@@ -83,6 +84,7 @@ export interface Settings {
   showGrok: boolean;
   showAgy: boolean;
   removedLocalAccounts: Record<string, string>;
+  trayIconMode: TrayIconMode;
   menuBarShowCodex: boolean;
   menuBarShowClaude: boolean;
   menuBarShowGrok: boolean;
